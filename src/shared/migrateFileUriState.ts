@@ -6,7 +6,7 @@ import { migrateVersionHistory } from './versionHistory';
 export interface MigrateFileUriStateOptions {
     kind: string;
     isSpreadsheet: boolean;
-    /** Per-file preferences to move (Markdown: MarkdownPreferences.perFile). */
+    /** Per-file preferences to move (Markdown: MarkdownPreferences.perFile; spreadsheets: SpreadsheetPreferences.perFile). */
     filePreferences?: readonly FilePreference<unknown>[];
     styleStorage?: StyleStorageService;
 }

@@ -6,7 +6,7 @@ import { MDEditorProvider } from './mdEditorProvider';
 import { StyleStorageService, type FileMetadata } from './shared/styleStorageService';
 import { applyStoredMetadataToWorksheet } from './spreadsheet/excelStyle';
 import { registerRenameStateMigration } from './shared/renameStateMigration';
-import { createMarkdownPreferences } from './shared/preferenceStore';
+import { createMarkdownPreferences, createSpreadsheetPreferences } from './shared/preferenceStore';
 import type { OpenEditorHandle } from './shared/editorTestHooks';
 import {
     convertTabularFile,
@@ -132,6 +132,7 @@ export function activate(context: vscode.ExtensionContext): SheetmarkTestApi | u
     context.subscriptions.push(registerRenameStateMigration(context, {
         styleStorage,
         markdownPreferences: createMarkdownPreferences(context.workspaceState, context.globalState),
+        spreadsheetPreferences: createSpreadsheetPreferences(context.globalState),
         flushWrites: (uri) => Promise.all([spreadsheetProvider.flushWrites(uri), mdProvider.flushWrites(uri)]).then(() => undefined),
     }));
 

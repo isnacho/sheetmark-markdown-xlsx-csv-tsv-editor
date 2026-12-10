@@ -9,6 +9,8 @@ import { convertARGBToRGBA, excelFillColor, isShadeOfBlack, isShadeOfWhite } fro
 import { applyStoredMetadataToWorksheet, applyStyleEditToCell } from './spreadsheet/excelStyle';
 import { convertTabularFile, readTabularFile, detectTabularFileType, writeTabularFile, TabularFileType } from './shared/fileConversionService';
 import { StyleStorageService } from './shared/styleStorageService';
+import { createSpreadsheetPreferences, type SpreadsheetPreferences } from './shared/preferenceStore';
+import { charsToPx, pxToChars, sanitizeColumnWidths } from './shared/columnWidthUnits';
 import { changedSinceBaseline, hashFile } from './shared/fileHash';
 import { createSerialQueue, type SerialQueue } from './shared/serialQueue';
 import { createMessageDispatcher, SPREADSHEET_FILE_WRITING_COMMANDS } from './shared/messageDispatch';
@@ -20,6 +22,7 @@ import { isSheetmarkConfiguredAsDefault } from './shared/editorAssociationUtils'
 
 export class SpreadsheetEditorProvider implements vscode.CustomReadonlyEditorProvider {
     private readonly styleStorage: StyleStorageService;
+    private readonly prefs: SpreadsheetPreferences;
     /** Open panels, for the integration tests only (see editorTestHooks.ts). */
     readonly openEditors = new Set<OpenEditorHandle>();
     /** Each open panel's write queue, keyed by lowercased path (see flushWrites). */
@@ -31,6 +34,7 @@ export class SpreadsheetEditorProvider implements vscode.CustomReadonlyEditorPro
     }
     constructor(private readonly context: vscode.ExtensionContext) {
         this.styleStorage = new StyleStorageService(context);
+        this.prefs = createSpreadsheetPreferences(context.globalState);
     }
 
     async openCustomDocument(
@@ -67,6 +71,8 @@ export class SpreadsheetEditorProvider implements vscode.CustomReadonlyEditorPro
         let isWebviewReady = false;
         // Store parsed worksheet data for virtualization
         let worksheetsData: any[] = [];
+        /** CSV/TSV: how many columns the file really has (the grid always shows at least 10). Stored widths are kept for those only. */
+        let csvContentColumns = 0;
         let rowHeaderWidth = 40;
         let currentUri = document.uri;
         let filePath = currentUri.fsPath;
@@ -226,7 +232,7 @@ export class SpreadsheetEditorProvider implements vscode.CustomReadonlyEditorPro
         };
 
         // CSV/TSV hold data only: the file is the whole truth, nothing is stored on the side.
-        const saveDelimitedFile = async (sourceType: TabularFileType, edits: any[], operations: any[], isAutosave: boolean) => {
+        const saveDelimitedFile = async (sourceType: TabularFileType, edits: any[], operations: any[], columnWidths: number[] | undefined, isAutosave: boolean) => {
             const { workbook: tabularData } = await readTabularFile(currentUri.fsPath, sourceType);
             const rows = tabularData.sheets[0]?.rows ? tabularData.sheets[0].rows.map(row => [...row]) : [];
 
@@ -239,6 +245,12 @@ export class SpreadsheetEditorProvider implements vscode.CustomReadonlyEditorPro
             await writeTabularFile(currentUri.fsPath, {
                 sheets: [{ name: 'Sheet1', rows }]
             }, sourceType);
+
+            // Widths that came with column inserts or deletes are stored with the file's new column count.
+            if (columnWidths) {
+                const columnCount = rows.reduce((max, row) => Math.max(max, row.length), 0);
+                await this.prefs.csvColumnWidths.set(currentUri, sanitizeColumnWidths(columnWidths, columnCount));
+            }
 
             // Keep the provider-side worksheet cache in sync with the file.
             await loadWorkbookPayload();
@@ -468,6 +480,9 @@ export class SpreadsheetEditorProvider implements vscode.CustomReadonlyEditorPro
                 // shown; the webview offers to convert it into an XLSX or to forget it.
                 const { workbook: tabularData } = await readTabularFile(sourcePath, fileType);
                 const ws = workbook.addWorksheet('Data');
+                if (sourcePath === filePath) {
+                    csvContentColumns = (tabularData.sheets[0]?.rows ?? []).reduce((max, row) => Math.max(max, row.length), 0);
+                }
                 if (tabularData.sheets.length > 0) {
                     const rows = tabularData.sheets[0].rows;
                     for (let r = 0; r < rows.length; r++) {
@@ -487,6 +502,10 @@ export class SpreadsheetEditorProvider implements vscode.CustomReadonlyEditorPro
 
             worksheetsData = workbook.worksheets.map((worksheet, index) => {
                 const data = this.extractWorksheetData(worksheet, workbook);
+                if (fileType !== 'xlsx' && index === 0 && sourcePath === filePath) {
+                    // CSV/TSV cannot hold widths: they are kept per file on the side, cut to the columns the file has now.
+                    data.columnWidths = sanitizeColumnWidths(sanitizeColumnWidths(this.prefs.csvColumnWidths.get(currentUri), csvContentColumns), data.maxCol);
+                }
                 return {
                     name: worksheet.name,
                     index,
@@ -700,6 +719,17 @@ export class SpreadsheetEditorProvider implements vscode.CustomReadonlyEditorPro
                 return;
             }
 
+            if (message?.command === 'setColumnWidths') {
+                // CSV/TSV only: widths are stored on the side. XLSX widths travel with a save instead.
+                const type = detectTabularFileType(currentUri.fsPath);
+                const sheet = message.sheetIndex === 0 ? worksheetsData[0] : undefined;
+                if (previewVersionId || (type !== 'csv' && type !== 'tsv') || !sheet) {return;}
+                const stored = sanitizeColumnWidths(message.widths, csvContentColumns);
+                sheet.data.columnWidths = sanitizeColumnWidths(stored, sheet.data.maxCol);
+                await this.prefs.csvColumnWidths.set(currentUri, stored);
+                return;
+            }
+
             if (message?.command === 'saveXlsxEdits') {
                 try {
                     if (previewVersionId) {
@@ -718,17 +748,18 @@ export class SpreadsheetEditorProvider implements vscode.CustomReadonlyEditorPro
                     const richEdits = Array.isArray(message.richEdits) ? message.richEdits : [];
                     const styleEdits = Array.isArray(message.styleEdits) ? message.styleEdits : [];
                     const operations = Array.isArray(message.operations) ? message.operations : [];
+                    const columnWidths = Array.isArray(message.columnWidths) ? message.columnWidths : undefined;
                     const sheetIndex = typeof message.sheetIndex === 'number' ? message.sheetIndex : 0;
                     const isAutosave = !!message.isAutosave;
 
-                    if (!edits.length && !operations.length && !styleEdits.length && !richEdits.length) {
+                    if (!edits.length && !operations.length && !styleEdits.length && !richEdits.length && !columnWidths) {
                         try { post({ command: 'saveResult', ok: true, isAutosave }); } catch { }
                         return;
                     }
 
                     const sourceType = detectTabularFileType(currentUri.fsPath) || 'xlsx';
                     if (sourceType === 'csv' || sourceType === 'tsv') {
-                        await saveDelimitedFile(sourceType, edits, operations, isAutosave);
+                        await saveDelimitedFile(sourceType, edits, operations, columnWidths, isAutosave);
                         // Same as the XLSX path below: every save is a restorable version (deduped by hash).
                         await persistVersionSnapshot();
                         return;
@@ -1041,6 +1072,14 @@ export class SpreadsheetEditorProvider implements vscode.CustomReadonlyEditorPro
                         if (!row || !col) {continue;}
 
                         applyStyleEditToCell(ws.getRow(row).getCell(col), s);
+                    }
+
+                    if (columnWidths) {
+                        // The webview's list is the whole truth after any column inserts or deletes above.
+                        const widths = sanitizeColumnWidths(columnWidths, columnWidths.length);
+                        widths.forEach((width, i) => {
+                            ws.getColumn(i + 1).width = width > 0 ? pxToChars(width) : undefined;
+                        });
                     }
 
                     await workbook.xlsx.writeFile(currentUri.fsPath);
@@ -1371,7 +1410,7 @@ export class SpreadsheetEditorProvider implements vscode.CustomReadonlyEditorPro
         data.columnWidths = [];
         for (let c = 1; c <= maxCol; c++) {
             const col = worksheet.getColumn(c);
-            data.columnWidths.push(col.width || 10);
+            data.columnWidths.push(charsToPx(col.width));
         }
 
         return data;

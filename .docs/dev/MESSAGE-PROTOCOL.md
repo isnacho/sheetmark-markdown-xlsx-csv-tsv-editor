@@ -66,8 +66,15 @@ matched on `type` in `ThemeManager.init`.
   webview edits flow back via `updateSettings`. Shapes are defined in
   [settingsManager.ts](../../src/webviews/shared/settingsManager.ts) and, for the spreadsheet,
   [spreadsheetSettingsComponent.ts](../../src/webviews/spreadsheet/components/spreadsheetSettingsComponent.ts).
+- **Spreadsheet column widths.** `WorksheetMeta.columnWidths` (in `initVirtualTable`) is one entry per
+  column in px, `0` = no manual width (the webview sizes it from content). `saveXlsxEdits.columnWidths?`
+  is the sheet's whole width list, sent when widths changed: XLSX writes it into the file (px to Excel
+  characters), CSV/TSV store it per file (only sent there together with unsaved column inserts or
+  deletes). `setColumnWidths { sheetIndex, widths }` (webview to host, CSV/TSV only, no reply) stores a
+  resized CSV/TSV's widths at once without marking the file unsaved. The host re-clamps and cuts every
+  list it receives.
 - **Spreadsheet saves and disk sync.** `saveXlsxEdits { sheetIndex, edits, richEdits, styleEdits,
-  operations, isAutosave, force? }` saves one sheet's pending edits; the host answers `saveResult`, or
+  operations, columnWidths?, isAutosave, force? }` saves one sheet's pending edits; the host answers `saveResult`, or
   `saveConflict` (nothing written) when the file changed on disk and `force` is not set.
   `diskChangedExternally` (host to webview, no payload) means the file changed outside the editor; the
   webview decides (see ARCHITECTURE, "Spreadsheet: same watcher"). `initVirtualTable.reason`

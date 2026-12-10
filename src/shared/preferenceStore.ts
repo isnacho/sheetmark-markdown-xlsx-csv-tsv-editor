@@ -109,3 +109,19 @@ export function createMarkdownPreferences(workspaceState: Memento, globalState: 
 }
 
 export type MarkdownPreferences = ReturnType<typeof createMarkdownPreferences>;
+
+/** The spreadsheet editor's preferences kept outside the file. Storage keys are persisted user data: never rename them. */
+export function createSpreadsheetPreferences(globalState: Memento) {
+    /**
+     * CSV/TSV column widths in px (0 = automatic), one entry per column. Those files hold data only, so the
+     * widths live here, in global storage so that a file keeps them from any window or workspace.
+     */
+    const csvColumnWidths = filePreference<readonly number[]>(globalState, 'xlsxViewer.csvColumnWidths.', () => []);
+    return {
+        csvColumnWidths,
+        /** Per-file preferences that follow a file when it moves. */
+        perFile: [csvColumnWidths] as FilePreference<unknown>[],
+    };
+}
+
+export type SpreadsheetPreferences = ReturnType<typeof createSpreadsheetPreferences>;

@@ -30,6 +30,7 @@ export interface WorksheetMeta {
     index: number;
     totalRows: number;
     columnCount: number;
+    /** One entry per column, in pixels. 0 means no manual width: the webview sizes the column from its content. */
     columnWidths: number[];
     mergedCells: unknown[];
     rowHeights: number[];
@@ -46,10 +47,17 @@ export type SpreadsheetWebviewToHost =
         richEdits: any[];
         styleEdits: any[];
         operations: any[];
+        /**
+         * The sheet's full column-width list (px, 0 = automatic), sent when widths changed. XLSX writes it into the
+         * file; CSV/TSV store it per file (only sent there together with pending column inserts or deletes).
+         */
+        columnWidths?: number[];
         isAutosave: boolean;
         /** Save even though the file changed on disk since it was loaded (the user confirmed). */
         force?: boolean;
     }
+    /** CSV/TSV only: the user resized columns. Stored per file by the host, never written into the file. */
+    | { command: 'setColumnWidths'; sheetIndex: number; widths: number[] }
     | { command: 'updateSettings'; settings: Partial<SpreadsheetSettings> }
     | { command: 'restoreVersion'; versionId: string | null }
     | { command: 'convertFile' }

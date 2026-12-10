@@ -18,7 +18,7 @@ import type { SentMark } from './pendingEdits';
 
 const showToast = Utils.showToast;
 
-export type ChangeKind = 'text' | 'control' | 'format' | 'structure';
+export type ChangeKind = 'text' | 'control' | 'format' | 'structure' | 'layout';
 
 /** What persistence needs from the rest of the webview. */
 export interface PersistenceHooks {
@@ -158,6 +158,7 @@ export function saveEdits(isAutosave = false, force = false): void {
         richEdits: payload.richEdits,
         styleEdits: payload.styleEdits,
         operations: payload.operations,
+        ...(payload.columnWidths ? { columnWidths: payload.columnWidths } : {}),
         isAutosave,
         ...(force ? { force: true } : {}),
     });

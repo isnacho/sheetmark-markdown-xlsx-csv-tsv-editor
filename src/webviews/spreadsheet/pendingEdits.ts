@@ -26,6 +26,8 @@ interface SheetLedger {
     rich: Map<string, Entry<RichEdit>>;
     styles: Map<string, Entry<CellStyleEdit>>;
     ops: WorksheetOp[];
+    /** The sheet's full column-width list (px, 0 = automatic), or null when widths did not change. */
+    widths: (Entry<number[]> & { original?: number[] }) | null;
 }
 
 export interface SavePayload {
@@ -33,6 +35,8 @@ export interface SavePayload {
     richEdits: RichEdit[];
     styleEdits: CellStyleEdit[];
     operations: WorksheetOp[];
+    /** Present only when column widths changed. */
+    columnWidths?: number[];
 }
 
 /** What a payload contained, so `settleSaved` removes exactly that and nothing newer. */
@@ -43,6 +47,8 @@ export interface SentMark {
     sentValues: Map<string, string>;
     rich: Map<string, number>;
     styles: Map<string, number>;
+    /** The version of the width list that was sent, if one was. */
+    widths: number | null;
     opCount: number;
 }
 
@@ -52,6 +58,9 @@ export interface SheetSnapshot {
     rich: RichEdit[];
     styles: CellStyleEdit[];
     ops: WorksheetOp[];
+    widths: number[] | null;
+    /** What the file held before the width list changed (see `recordColumnWidths`). */
+    widthsOriginal?: number[];
 }
 
 export const addressKey = (row: number, col: number): string => `${row}:${col}`;
@@ -108,7 +117,7 @@ export function remapAddress(address: { row: number; col: number }, op: Workshee
 }
 
 function emptySheet(): SheetLedger {
-    return { values: new Map(), rich: new Map(), styles: new Map(), ops: [] };
+    return { values: new Map(), rich: new Map(), styles: new Map(), ops: [], widths: null };
 }
 
 function clone<T>(value: T): T {
@@ -176,6 +185,27 @@ export class PendingEdits {
         return this.sheets.get(sheet)?.values.get(addressKey(row, col))?.data.value;
     }
 
+    /**
+     * Records the sheet's full column-width list. It replaces any earlier one: the list is always the whole truth,
+     * so column inserts and deletes need no remapping here.
+     */
+    recordColumnWidths(sheet: number, widths: readonly number[], original?: readonly number[]): void {
+        const ledger = this.sheet(sheet);
+        const baseline = ledger.widths ? ledger.widths.original : original;
+        // Back to what the file holds: nothing to save (unless a save of the changed list is still in flight).
+        if (baseline && baseline.length === widths.length && baseline.every((w, i) => w === widths[i]) && (this.inFlight.get(sheet)?.widths ?? null) === null) {
+            ledger.widths = null;
+            if (!this.isSheetDirty(sheet)) { this.sheets.delete(sheet); }
+            return;
+        }
+        ledger.widths = { data: [...widths], version: this.tick(), original: baseline ? [...baseline] : undefined };
+    }
+
+    getColumnWidths(sheet: number): number[] | undefined {
+        const entry = this.sheets.get(sheet)?.widths;
+        return entry ? [...entry.data] : undefined;
+    }
+
     /** Records a structure operation (or merge, or inserted control) and shifts pending entries to match it. */
     recordOp(sheet: number, op: WorksheetOp): void {
         const ledger = this.sheet(sheet);
@@ -206,7 +236,7 @@ export class PendingEdits {
 
     isSheetDirty(sheet: number): boolean {
         const ledger = this.sheets.get(sheet);
-        return !!ledger && (ledger.values.size > 0 || ledger.rich.size > 0 || ledger.styles.size > 0 || ledger.ops.length > 0);
+        return !!ledger && (ledger.values.size > 0 || ledger.rich.size > 0 || ledger.styles.size > 0 || ledger.ops.length > 0 || ledger.widths !== null);
     }
 
     /** True when any sheet (or the given one) has unsaved changes. */
@@ -240,7 +270,7 @@ export class PendingEdits {
 
     takePayload(sheet: number): { payload: SavePayload; mark: SentMark } {
         const ledger = this.sheets.get(sheet) ?? emptySheet();
-        const mark: SentMark = { sheet, values: new Map(), sentValues: new Map(), rich: new Map(), styles: new Map(), opCount: ledger.ops.length };
+        const mark: SentMark = { sheet, values: new Map(), sentValues: new Map(), rich: new Map(), styles: new Map(), widths: ledger.widths ? ledger.widths.version : null, opCount: ledger.ops.length };
         const edits: ValueEdit[] = [];
         const richEdits: RichEdit[] = [];
         const styleEdits: CellStyleEdit[] = [];
@@ -258,7 +288,9 @@ export class PendingEdits {
             mark.styles.set(key, entry.version);
         }
         this.inFlight.set(sheet, mark);
-        return { payload: { edits, richEdits, styleEdits, operations: clone(ledger.ops.slice(0, mark.opCount)) }, mark };
+        const payload: SavePayload = { edits, richEdits, styleEdits, operations: clone(ledger.ops.slice(0, mark.opCount)) };
+        if (ledger.widths) { payload.columnWidths = [...ledger.widths.data]; }
+        return { payload, mark };
     }
 
     /** The save did not happen (it failed, or the host refused it): nothing was written, forget the mark. */
@@ -292,6 +324,7 @@ export class PendingEdits {
         for (const [key, version] of mark.styles) {
             if (ledger.styles.get(key)?.version === version) { ledger.styles.delete(key); }
         }
+        if (mark.widths !== null && ledger.widths?.version === mark.widths) { ledger.widths = null; }
         ledger.ops.splice(0, mark.opCount);
         if (!this.isSheetDirty(mark.sheet)) { this.sheets.delete(mark.sheet); }
     }
@@ -305,6 +338,8 @@ export class PendingEdits {
             rich: [...ledger.rich.values()].map(entry => clone(entry.data)),
             styles: [...ledger.styles.values()].map(entry => clone(entry.data)),
             ops: clone(ledger.ops),
+            widths: ledger.widths ? [...ledger.widths.data] : null,
+            ...(ledger.widths?.original ? { widthsOriginal: [...ledger.widths.original] } : {}),
         };
     }
 
@@ -320,6 +355,7 @@ export class PendingEdits {
             ledger.styles.set(addressKey(data.row, data.col), { data: clone(data), version: this.tick() });
         }
         ledger.ops = clone(snapshot.ops);
+        ledger.widths = snapshot.widths ? { data: [...snapshot.widths], version: this.tick(), original: snapshot.widthsOriginal ? [...snapshot.widthsOriginal] : undefined } : null;
         if (this.isLedgerEmpty(ledger)) {
             this.sheets.delete(sheet);
         } else {
@@ -328,7 +364,7 @@ export class PendingEdits {
     }
 
     private isLedgerEmpty(ledger: SheetLedger): boolean {
-        return ledger.values.size === 0 && ledger.rich.size === 0 && ledger.styles.size === 0 && ledger.ops.length === 0;
+        return ledger.values.size === 0 && ledger.rich.size === 0 && ledger.styles.size === 0 && ledger.ops.length === 0 && ledger.widths === null;
     }
 
     // ---- rows from the host ----------------------------------------------------------------

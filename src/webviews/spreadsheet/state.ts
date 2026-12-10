@@ -52,6 +52,10 @@ export const state = {
     resizeIndex: -1,
     resizeStartPos: 0,
     resizeStartSize: 0,
+    /** Columns (0-based) a column resize drag applies to: the whole selection, or just the dragged column. */
+    resizeTargets: [] as number[],
+    /** The width the dragged column shows right now; null until the mouse has moved. */
+    resizeLastSize: null as number | null,
     // Auto-scroll while dragging selection
     autoScrollRequest: null as any,
     lastMousePos: null as { x: number, y: number } | null, // { x, y }

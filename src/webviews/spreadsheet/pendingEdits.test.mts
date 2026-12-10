@@ -132,7 +132,7 @@ test('snapshot and restore bring back an earlier ledger, including ops', () => {
     const { payload } = ledger.takePayload(0);
     assert.deepEqual(payload.edits, [{ row: 1, col: 1, value: 'a' }]);
     assert.equal(payload.operations.length, 0);
-    ledger.restore(0, { values: [], rich: [], styles: [], ops: [] });
+    ledger.restore(0, { values: [], rich: [], styles: [], ops: [], widths: null });
     assert.equal(ledger.isDirty(), false);
 });
 
@@ -179,4 +179,55 @@ test('releaseInFlight (a failed or refused save) lets an entry drop again', () =
     ledger.releaseInFlight(0);
     ledger.recordValue(0, 1, 1, 'A', 'B');
     assert.equal(ledger.isDirty(), false, 'nothing was written, so A is the file value again');
+});
+
+test('column widths make the sheet dirty, travel in the payload, and settle like other entries', () => {
+    const ledger = new PendingEdits();
+    ledger.recordColumnWidths(0, [120, 0, 80]);
+    assert.equal(ledger.isDirty(0), true);
+    assert.equal(ledger.isDirty(1), false);
+    const { payload, mark } = ledger.takePayload(0);
+    assert.deepEqual(payload.columnWidths, [120, 0, 80]);
+    ledger.recordColumnWidths(0, [120, 90, 80]); // resized again while the save was in flight
+    ledger.settleSaved(mark);
+    assert.equal(ledger.isDirty(0), true, 'the newer list is kept');
+    assert.deepEqual(ledger.takePayload(0).payload.columnWidths, [120, 90, 80]);
+});
+
+test('a width list that was saved and not changed since is dropped on settle', () => {
+    const ledger = new PendingEdits();
+    ledger.recordColumnWidths(0, [100]);
+    const { mark } = ledger.takePayload(0);
+    ledger.settleSaved(mark);
+    assert.equal(ledger.isDirty(), false);
+    assert.equal(ledger.takePayload(0).payload.columnWidths, undefined, 'no width list when nothing changed');
+});
+
+test('snapshot and restore bring back the column widths with the rest of the ledger', () => {
+    const ledger = new PendingEdits();
+    const clean = ledger.snapshot(0);
+    ledger.recordColumnWidths(0, [50, 60]);
+    const resized = ledger.snapshot(0);
+    ledger.restore(0, clean);
+    assert.equal(ledger.isDirty(), false, 'undoing the resize leaves nothing to save');
+    ledger.restore(0, resized);
+    assert.deepEqual(ledger.getColumnWidths(0), [50, 60]);
+});
+
+test('column widths put back to what the file holds leave nothing to save', () => {
+    const ledger = new PendingEdits();
+    ledger.recordColumnWidths(0, [200, 100], [100, 100]);
+    assert.equal(ledger.isDirty(0), true);
+    ledger.recordColumnWidths(0, [100, 100]);
+    assert.equal(ledger.isDirty(0), false, 'the original comes from the first record');
+});
+
+test('column widths put back while their save is in flight are still sent', () => {
+    const ledger = new PendingEdits();
+    ledger.recordColumnWidths(0, [200, 100], [100, 100]);
+    const { mark } = ledger.takePayload(0);
+    ledger.recordColumnWidths(0, [100, 100]);
+    assert.equal(ledger.isDirty(0), true, 'the file is about to get 200, so 100 is a change again');
+    ledger.settleSaved(mark);
+    assert.equal(ledger.isDirty(0), true);
 });

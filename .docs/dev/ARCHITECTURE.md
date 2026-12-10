@@ -131,6 +131,24 @@ the styles, merges and checkbox/dropdown controls via `applyStoredMetadataToWork
 (`dismissLegacyStyles`: deletes them). XLSX stores everything natively (exceljs); there is no
 Plain/Styled view for any file type.
 
+### Spreadsheet column widths
+`state.columnWidths` is px per column, `0` = automatic (sized from content by `adjustColumnWidths`); a
+width above 0 always wins, also over Expand. Pure rules are in
+[columnWidths.ts](../../src/webviews/spreadsheet/columnWidths.ts); [columnWidthCommands.ts](../../src/webviews/spreadsheet/columnWidthCommands.ts)
+turns a change into one undo step (`widths` entry) and a stored change.
+- **XLSX:** the whole list goes into the edit ledger (`PendingEdits.recordColumnWidths`, dropped again
+  if it returns to what the file holds), so the file shows as unsaved; the host writes it on save.
+  Excel stores characters; [columnWidthUnits.ts](../../src/shared/columnWidthUnits.ts) converts
+  (`px = chars * 7 + 5`). A column without a stored width reads as 0.
+- **CSV/TSV:** the list is stored per file in global state (`createSpreadsheetPreferences`,
+  `csvColumnWidths`), never in the file, and moves with the file on rename. A resize posts
+  `setColumnWidths` at once and does not make the file unsaved. With unsaved column inserts or deletes
+  the list rides the ledger instead, so stored widths always match the file's columns. On load the host
+  cuts the list to the columns the file really has (the grid always shows at least 10).
+- Resizing one of several selected columns gives every selected column that exact width; the header
+  right-click menu has Set width, Equalize widths and Reset (a right-click on a selected column keeps
+  the selection).
+
 ### Conversion
 [fileConversionService.ts](../../src/shared/fileConversionService.ts) converts csv↔tsv↔xlsx, reachable
 from the toolbar (`convertFile` message) and the `xlsx-viewer.convertFile` command.

@@ -62,6 +62,8 @@ import { copySelectionToClipboard as copySelectionToClipboardHelper } from './co
 import { parseTsv } from './components/tsvClipboard';
 import { getMutableRowsSnapshot, getEffectiveRowHeightFromValue, invalidateRowMetrics, ensureRowOffsetPrefix, getRowTopOffset, getRowHeightRange, findRowIndexByOffset } from './rowLayout';
 import { applyStyleToCellData, recordLogicalStyleEdit, recordCellStyleEdit, cloneCellStyleEdit } from './styleEdits';
+import { applyColumnWidths, changeColumnWidths, initColumnWidthCommands, recordColumnWidthsAfterStructureEdit } from './columnWidthCommands';
+import { MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH, applyWidthToColumns, clampWidth, equalizeWidths, normalizeWidths, resetWidths, resizeTargets } from './columnWidths';
 import { applyWorksheetSnapshotState, captureCellUndoState, captureWorksheetStateSnapshot, pushEditUndoEntry, pushSheetUndoEntry, pushValuesUndoEntry, undoEditAction, redoEditAction, pushSingleCellUndo, initUndo, switchUndoSheet, resetUndoHistory, canUndo, canRedo } from './undo';
 import { hideLinkTooltip, showImagePreview, hideImagePreview, initializeHyperlinkHover } from './linkPreview';
 import { MenuKeyboard } from '../shared/popupFocus';
@@ -75,7 +77,8 @@ import { updateCheckboxCellPresentation, updateDropdownCellPresentation, updateR
         saveOverChangedFile: () => saveEdits(false, true),
         reloadFromDisk: () => { discardUnsavedEdits(); post({ command: 'requestFreshData' }); },
     });
-    initUndo({ clearSelection, hideHeaderContextMenu, rerenderCurrentSheetFromLocalState, applyFindHighlightsInVisibleCells });
+    initUndo({ clearSelection, hideHeaderContextMenu, rerenderCurrentSheetFromLocalState, applyFindHighlightsInVisibleCells, applyColumnWidths });
+    initColumnWidthCommands({ refreshColumnWidths: () => adjustColumnWidths(document.body.classList.contains('expanded-mode') ? 'expand' : 'default') });
     initInteractiveControls({ getLogicalSelectionBounds, ensureAllRowsLoadedForStructureEdits });
 
     // ===== Virtual Scrolling Configuration =====
@@ -451,16 +454,22 @@ import { updateCheckboxCellPresentation, updateDropdownCellPresentation, updateR
                 }
             });
 
+            // The list always has one entry per column, so the splice moves each width with its column.
+            state.columnWidths = normalizeWidths(state.columnWidths, state.columnCount);
             if (op.type === 'deleteColumn') {
                 state.columnWidths.splice(Math.max(0, atCol - 1), 1);
                 state.columnCount = Math.max(1, state.columnCount - 1);
             } else {
-                state.columnWidths.splice(Math.max(0, atCol - 1), 0, 80);
+                state.columnWidths.splice(Math.max(0, atCol - 1), 0, 0);
                 state.columnCount += 1;
             }
         }
 
         ledger.recordOp(state.currentWorksheet, op);
+        if (op.type === 'insertColumnLeft' || op.type === 'insertColumnRight' || op.type === 'deleteColumn') {
+            // The host gets the whole list with the operation, so the file's columns and their widths cannot disagree.
+            recordColumnWidthsAfterStructureEdit();
+        }
         normalizeRowsAfterStructureChange(rows, state.rowCache);
         state.mergedCells = [];
 
@@ -531,7 +540,7 @@ import { updateCheckboxCellPresentation, updateDropdownCellPresentation, updateR
 
             const previousColumnCount = state.columnCount;
             state.columnCount += 1;
-            state.columnWidths.splice(Math.max(0, previousColumnCount), 0, 80);
+            state.columnWidths = normalizeWidths(state.columnWidths, state.columnCount);
 
             for (let col = previousColumnCount + 1; col > colNumber; col--) {
                 const prevCell = getCellFromRow(row, col - 1);
@@ -563,6 +572,7 @@ import { updateCheckboxCellPresentation, updateDropdownCellPresentation, updateR
         }
 
         ledger.recordOp(state.currentWorksheet, { type, row: rowNumber, col: colNumber });
+        if (type === 'insertCellShiftRight') {recordColumnWidthsAfterStructureEdit();}
         normalizeRowsAfterStructureChange(rows, state.rowCache);
 
         const afterSnapshot = captureWorksheetStateSnapshot();
@@ -644,6 +654,99 @@ import { updateCheckboxCellPresentation, updateDropdownCellPresentation, updateR
         state.headerContextMenuEl.classList.add('hidden');
         state.headerContextMenuEl.innerHTML = '';
         headerContextMenuKeys?.closed();
+    }
+
+    /**
+     * Header menu items for column widths. They act on the selected columns when the clicked column is one
+     * of several selected, otherwise on the clicked column.
+     */
+    function appendColumnWidthItems(
+        menu: HTMLElement,
+        colIndex: number,
+        appendSeparator: () => void,
+        appendAction: (label: string, onClick: () => Promise<void> | void, hideBeforeRun?: boolean) => void
+    ) {
+        const targets = resizeTargets(colIndex, state.selectedColumns);
+        const many = targets.length > 1;
+        const shownWidth = (col: number) => {
+            const header = document.querySelector('th.col-header[data-col="' + col + '"]') as HTMLElement | null;
+            return header ? header.offsetWidth : 80;
+        };
+
+        appendSeparator();
+
+        const setBtn = document.createElement('button');
+        setBtn.type = 'button';
+        setBtn.className = 'header-context-item';
+        setBtn.textContent = many ? 'Set width of ' + targets.length + ' columns...' : 'Set width...';
+        setBtn.addEventListener('click', (event) => {
+            // The button is replaced below: without this the page's outside-click handler would see a detached target and close the menu.
+            event.stopPropagation();
+            const panel = document.createElement('div');
+            panel.className = 'header-filter-panel';
+            panel.addEventListener('click', (event) => event.stopPropagation());
+            panel.addEventListener('mousedown', (event) => event.stopPropagation());
+
+            const title = document.createElement('div');
+            title.className = 'header-filter-title';
+            title.textContent = many ? 'Width of ' + targets.length + ' columns (px)' : 'Column width (px)';
+            panel.appendChild(title);
+
+            const input = document.createElement('input');
+            input.className = 'header-filter-input';
+            input.type = 'number';
+            input.min = String(MIN_COLUMN_WIDTH);
+            input.max = String(MAX_COLUMN_WIDTH);
+            input.step = '1';
+            input.value = String(shownWidth(colIndex));
+            panel.appendChild(input);
+
+            const actions = document.createElement('div');
+            actions.className = 'header-filter-actions';
+            const applyBtn = document.createElement('button');
+            applyBtn.type = 'button';
+            applyBtn.className = 'header-filter-button primary';
+            applyBtn.textContent = 'Apply';
+            actions.appendChild(applyBtn);
+            panel.appendChild(actions);
+
+            const apply = () => {
+                const px = Number(input.value);
+                if (!input.value.trim() || !Number.isFinite(px)) {
+                    showToast('Enter a width in pixels');
+                    return;
+                }
+                hideHeaderContextMenu();
+                changeColumnWidths(applyWidthToColumns(state.columnWidths, targets, px, state.columnCount));
+            };
+            input.addEventListener('keydown', (event) => {
+                event.stopPropagation();
+                if (event.key === 'Enter') {
+                    event.preventDefault();
+                    apply();
+                } else if (event.key === 'Escape') {
+                    hideHeaderContextMenu();
+                }
+            });
+            applyBtn.addEventListener('click', apply);
+
+            setBtn.replaceWith(panel);
+            input.focus();
+            input.select();
+        });
+        menu.appendChild(setBtn);
+
+        if (many) {
+            appendAction('Equalize widths', () => {
+                changeColumnWidths(equalizeWidths(state.columnWidths, targets, state.columnCount, shownWidth));
+            });
+        }
+        appendAction(many ? 'Reset widths' : 'Reset width', () => {
+            changeColumnWidths(resetWidths(state.columnWidths, targets, state.columnCount));
+        });
+        appendAction('Reset all column widths', () => {
+            changeColumnWidths(resetWidths(state.columnWidths, null, state.columnCount));
+        });
     }
 
     function showHeaderContextMenu(e: MouseEvent, targetType: 'row' | 'column', targetIndexZeroBased: number) {
@@ -889,6 +992,10 @@ import { updateCheckboxCellPresentation, updateDropdownCellPresentation, updateR
             };
 
             const colIndex = targetIndexZeroBased;
+
+            if (!state.isVersionPreviewMode) {
+                appendColumnWidthItems(menu, colIndex, appendSeparator, appendAction);
+            }
             appendSeparator();
 
             // First row as header checkbox
@@ -2834,7 +2941,18 @@ import { updateCheckboxCellPresentation, updateDropdownCellPresentation, updateR
                 const headerEl = th as HTMLElement;
                 const headerText = (headerEl.innerText || headerEl.textContent || '').trim();
 
-                const baseWidth = Math.max(40, Math.round(state.columnWidths[index] || 80));
+                // A width the user set always wins; only the other columns are sized from their content.
+                const manualWidth = Math.round(state.columnWidths[index] || 0);
+                if (manualWidth > 0) {
+                    const exact = `${clampWidth(manualWidth)}px`;
+                    headerEl.style.width = exact;
+                    headerEl.style.minWidth = exact;
+                    headerEl.style.maxWidth = exact;
+                    return;
+                }
+                headerEl.style.maxWidth = '';
+
+                const baseWidth = Math.max(40, 80);
                 let maxWidth = Math.max(ctx.measureText(headerText).width + 32, baseWidth);
 
                 for (let r = 0; r < limit; r++) {
@@ -3302,6 +3420,9 @@ import { updateCheckboxCellPresentation, updateDropdownCellPresentation, updateR
                 state.isResizing = true;
                 state.resizeType = 'column';
                 state.resizeIndex = parseInt(target.dataset.col!, 10);
+                // Dragging one of several selected columns resizes them all to the same width.
+                state.resizeTargets = resizeTargets(state.resizeIndex, state.selectedColumns);
+                state.resizeLastSize = null;
                 state.resizeStartPos = e.clientX;
 
                 const header = target.parentElement;
@@ -3346,22 +3467,18 @@ import { updateCheckboxCellPresentation, updateDropdownCellPresentation, updateR
 
                 if (state.resizeType === 'column') {
                     const delta = e.clientX - state.resizeStartPos;
-                    const newSize = Math.max(20, state.resizeStartSize + delta);
+                    const newSize = clampWidth(state.resizeStartSize + delta);
+                    state.resizeLastSize = newSize;
 
-                    const headers = tableEl.querySelectorAll('th.col-header[data-col="' + state.resizeIndex + '"]') as NodeListOf<HTMLElement>;
-                    const cells = tableEl.querySelectorAll('td[data-col="' + state.resizeIndex + '"]') as NodeListOf<HTMLElement>;
-
-                    headers.forEach(header => {
-                        header.style.width = newSize + 'px';
-                        header.style.minWidth = newSize + 'px';
-                    });
-
-                    cells.forEach(cell => {
-                        if (!cell.getAttribute('colspan') || cell.getAttribute('colspan') === '1') {
-                            cell.style.width = newSize + 'px';
-                            cell.style.minWidth = newSize + 'px';
-                        }
-                    });
+                    // Only the header sets a column's width; widths on body cells would hold the column open when it shrinks.
+                    for (const col of state.resizeTargets) {
+                        const headers = tableEl.querySelectorAll('th.col-header[data-col="' + col + '"]') as NodeListOf<HTMLElement>;
+                        headers.forEach(header => {
+                            header.style.width = newSize + 'px';
+                            header.style.minWidth = newSize + 'px';
+                            header.style.maxWidth = newSize + 'px';
+                        });
+                    }
 
                     if (indicator) {
                         indicator.style.left = e.clientX + 'px';
@@ -3399,6 +3516,12 @@ import { updateCheckboxCellPresentation, updateDropdownCellPresentation, updateR
 
             document.addEventListener('mouseup', () => {
                 if (state.isResizing) {
+                    // A drag that moved: every target column now has exactly the dragged width, and it is kept.
+                    if (state.resizeType === 'column' && state.resizeLastSize !== null) {
+                        changeColumnWidths(applyWidthToColumns(state.columnWidths, state.resizeTargets, state.resizeLastSize, state.columnCount));
+                    }
+                    state.resizeTargets = [];
+                    state.resizeLastSize = null;
                     state.isResizing = false;
                     state.resizeType = null;
                     state.resizeIndex = -1;
@@ -3414,7 +3537,7 @@ import { updateCheckboxCellPresentation, updateDropdownCellPresentation, updateR
             const target = e.target as HTMLElement;
             if (target && target.classList && target.classList.contains('col-resize-handle')) {
                 e.preventDefault();
-                autoFitColumn(parseInt(target.dataset.col!, 10));
+                autoFitColumns(resizeTargets(parseInt(target.dataset.col!, 10), state.selectedColumns));
             } else if (target && target.classList && target.classList.contains('row-resize-handle')) {
                 e.preventDefault();
                 autoFitRow(parseInt(target.dataset.row!, 10));
@@ -3427,7 +3550,16 @@ import { updateCheckboxCellPresentation, updateDropdownCellPresentation, updateR
         });
     }
 
-    function autoFitColumn(colIndex: number) {
+    /** Auto-fit: each column gets the width its own content needs (several selected columns fit separately). */
+    function autoFitColumns(columns: number[]) {
+        let next = normalizeWidths(state.columnWidths, state.columnCount);
+        for (const col of columns) {
+            next = applyWidthToColumns(next, [col], measureColumnFit(col), state.columnCount);
+        }
+        changeColumnWidths(next);
+    }
+
+    function measureColumnFit(colIndex: number): number {
         const cells = document.querySelectorAll('td[data-col="' + colIndex + '"], th[data-col="' + colIndex + '"]') as NodeListOf<HTMLElement>;
         let maxWidth = 50;
 
@@ -3447,12 +3579,7 @@ import { updateCheckboxCellPresentation, updateDropdownCellPresentation, updateR
             document.body.removeChild(tempSpan);
         });
 
-        maxWidth = Math.min(maxWidth, 300); // Cap at 300px
-
-        cells.forEach(cell => {
-            cell.style.width = maxWidth + 'px';
-            cell.style.minWidth = maxWidth + 'px';
-        });
+        return Math.min(maxWidth, 300); // Cap at 300px
     }
 
     function autoFitRow(rowIndex: number) {
@@ -3923,6 +4050,8 @@ import { updateCheckboxCellPresentation, updateDropdownCellPresentation, updateR
 
             if (cellTarget.classList.contains('col-header')) {
                 const colIndex = parseInt(cellTarget.dataset.col!, 10);
+                // A right-click on one of several selected columns keeps the selection, so the menu acts on all of them.
+                if (e.button === 2 && state.selectedColumns.has(colIndex)) {return;}
                 if (!e.shiftKey) {
                     state.lastSelectedColumn = colIndex;
                 }

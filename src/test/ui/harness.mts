@@ -8,7 +8,7 @@
 // the test runner's transpiler injects a `__name` helper that the page does not have.
 
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, type ElectronApplication, type Frame, type Page } from 'playwright-core';
@@ -51,6 +51,11 @@ export interface EditorOptions {
     height?: number;
     /** Extra VS Code user settings, e.g. `{ 'xlsxViewer.md.wordWrap': false }`. */
     settings?: Record<string, unknown>;
+    /**
+     * A folder from an earlier run to reuse: the file, VS Code's user data (so `globalState`, where CSV
+     * column widths are kept) and its extensions folder. The file is only written when it is missing.
+     */
+    dir?: string;
 }
 
 /** Extensions the harness knows how to open. */
@@ -106,16 +111,16 @@ export function shotPath(name: string): string {
 }
 
 export async function withEditor(source: EditorSource, theme: string, run: (editor: Editor) => Promise<void>, options: EditorOptions = {}): Promise<void> {
-    const dir = mkdtempSync(join(tmpdir(), 'smk-ui-'));
+    const dir = options.dir ?? mkdtempSync(join(tmpdir(), 'smk-ui-'));
     let file: string;
     if (typeof source === 'string') {
         file = join(dir, 'doc.md');
-        writeFileSync(file, source);
+        if (!existsSync(file)) { writeFileSync(file, source); }
     } else if ('file' in source) {
         file = source.file;
     } else {
         file = join(dir, `doc.${source.ext}`);
-        writeFileSync(file, source.content);
+        if (!existsSync(file)) { writeFileSync(file, source.content); }
     }
     const spreadsheet = isSpreadsheetFile(file);
     mkdirSync(join(dir, 'User'), { recursive: true });

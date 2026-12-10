@@ -1,6 +1,6 @@
-// Undo/redo for the spreadsheet webview, one stack pair per sheet. Three kinds of entries:
+// Undo/redo for the spreadsheet webview, one stack pair per sheet. Four kinds of entries:
 // 'style' (per-cell DOM + pending style snapshots, used for text, formatting and controls),
-// 'values' (cell values only: paste and clear) and 'sheet' (whole-worksheet snapshots, used for
+// 'values' (cell values only: paste and clear), 'widths' (the column-width list) and 'sheet' (whole-worksheet snapshots, used for
 // structure edits, merges and inserted controls). Undoing or redoing records the restored state into
 // the edit ledger and saves it like any other edit, so history survives a save; only 'sheet' entries
 // and formatting that are already on disk are dropped when a save succeeds (dropUnrecoverableUndoEntries),
@@ -24,6 +24,8 @@ export interface UndoHooks {
     hideHeaderContextMenu(): void;
     rerenderCurrentSheetFromLocalState(): void;
     applyFindHighlightsInVisibleCells(): void;
+    /** Puts a column-width list back on screen and records it (ledger or CSV/TSV storage). */
+    applyColumnWidths(widths: number[]): void;
 }
 
 let hooks: UndoHooks;
@@ -177,6 +179,11 @@ export function pushValuesUndoEntry(before: Array<{ row: number; col: number; va
     pushEntry({ kind: 'values', seq: ++undoSeq, before, after });
 }
 
+/** A column-width change: the full lists before and after (px per column, 0 = automatic). */
+export function pushWidthsUndoEntry(before: number[], after: number[]) {
+    pushEntry({ kind: 'widths', seq: ++undoSeq, before: [...before], after: [...after] });
+}
+
 function applyValuesEntry(values: Array<{ row: number; col: number; value: string }>) {
     values.forEach(({ row, col, value }) => recordCellValue(row, col, value));
     hooks.rerenderCurrentSheetFromLocalState();
@@ -187,6 +194,8 @@ function applyEntry(entry: EditUndoEntry, direction: 'before' | 'after') {
         entry[direction].forEach((undoState: CellUndoState) => applyCellUndoState(undoState));
     } else if (entry.kind === 'values') {
         applyValuesEntry(entry[direction]);
+    } else if (entry.kind === 'widths') {
+        hooks.applyColumnWidths([...entry[direction]]);
     } else {
         restoreWorksheetStateSnapshot(entry[direction]);
     }
@@ -212,6 +221,10 @@ function blockedBySave(entry: EditUndoEntry | undefined): boolean {
     return true;
 }
 
+function changeKindOf(entry: EditUndoEntry): 'structure' | 'layout' | 'text' {
+    return entry.kind === 'sheet' ? 'structure' : entry.kind === 'widths' ? 'layout' : 'text';
+}
+
 export function undoEditAction() {
     if (blockedBySave(state.editUndoStack[state.editUndoStack.length - 1])) {return false;}
     const entry = state.editUndoStack.pop();
@@ -220,7 +233,7 @@ export function undoEditAction() {
     applyEntry(entry, 'before');
     state.editRedoStack.push(entry);
     hooks.applyFindHighlightsInVisibleCells();
-    recordChange(entry.kind === 'sheet' ? 'structure' : 'text');
+    recordChange(changeKindOf(entry));
     return true;
 }
 
@@ -232,7 +245,7 @@ export function redoEditAction() {
     applyEntry(entry, 'after');
     state.editUndoStack.push(entry);
     hooks.applyFindHighlightsInVisibleCells();
-    recordChange(entry.kind === 'sheet' ? 'structure' : 'text');
+    recordChange(changeKindOf(entry));
     return true;
 }
 

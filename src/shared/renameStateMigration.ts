@@ -1,4 +1,4 @@
-// Moves Sheetmark's per-file state (CSV/TSV styles and view mode, Markdown preferences, version
+// Moves Sheetmark's per-file state (CSV/TSV styles, view mode and column widths, Markdown preferences, version
 // history) when a file is renamed or moved inside VS Code.
 //
 // It runs in onWillRenameFiles and VS Code waits for it (waitUntil) before renaming. That ordering
@@ -13,7 +13,7 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
 import { migrateFileUriState } from './migrateFileUriState';
-import type { MarkdownPreferences } from './preferenceStore';
+import type { MarkdownPreferences, SpreadsheetPreferences } from './preferenceStore';
 import type { StyleStorageService } from './styleStorageService';
 
 const SPREADSHEET_KINDS = new Set(['csv', 'tsv', 'xlsx']);
@@ -21,6 +21,7 @@ const SPREADSHEET_KINDS = new Set(['csv', 'tsv', 'xlsx']);
 export interface RenameStateDeps {
     styleStorage: StyleStorageService;
     markdownPreferences: MarkdownPreferences;
+    spreadsheetPreferences: SpreadsheetPreferences;
     /** Wait for an open editor's in-flight saves, so none lands at the old path after the move. */
     flushWrites(uri: vscode.Uri): Promise<void>;
 }
@@ -43,6 +44,6 @@ async function migrateRenamedFile(context: vscode.ExtensionContext, oldUri: vsco
     await deps.flushWrites(oldUri);
     const isSpreadsheet = SPREADSHEET_KINDS.has(kind);
     await migrateFileUriState(context, oldUri, newUri, isSpreadsheet
-        ? { kind, isSpreadsheet, styleStorage: deps.styleStorage }
+        ? { kind, isSpreadsheet, styleStorage: deps.styleStorage, filePreferences: deps.spreadsheetPreferences.perFile }
         : { kind, isSpreadsheet, filePreferences: deps.markdownPreferences.perFile });
 }

@@ -202,6 +202,16 @@ const MUTATIONS = [
     { id: 'slash-menu-height', file: 'resources/shared/menuPanel.css',
       find: '.cm-editor .cm-tooltip.cm-tooltip-autocomplete.cm-slash-menu-tooltip > ul {',
       replace: '.cm-tooltip-autocomplete.cm-slash-menu-tooltip ul {' },
+    { id: 'xlsx-widths-read-as-pixels', file: 'src/shared/columnWidthUnits.ts',
+      find: 'return clampPx(Math.round(chars * PX_PER_CHAR + PX_PADDING));', replace: 'void PX_PER_CHAR; void PX_PADDING; return clampPx(Math.round(chars));' },
+    { id: 'csv-widths-not-stored', file: 'src/spreadsheetEditorProvider.ts',
+      find: '                await this.prefs.csvColumnWidths.set(currentUri, stored);', replace: '                void stored;' },
+    { id: 'manual-width-wins', file: 'src/webviews/spreadsheet/spreadsheetWebview.ts',
+      find: 'if (manualWidth > 0) {', replace: 'if (manualWidth > 1e9) {' },
+    { id: 'multi-column-resize', file: 'src/webviews/spreadsheet/spreadsheetWebview.ts',
+      find: 'state.resizeTargets = resizeTargets(state.resizeIndex, state.selectedColumns);', replace: 'void resizeTargets; state.resizeTargets = [state.resizeIndex];' },
+    { id: 'right-click-keeps-column-selection', file: 'src/webviews/spreadsheet/spreadsheetWebview.ts',
+      find: 'if (e.button === 2 && state.selectedColumns.has(colIndex)) {return;}', replace: '' },
 ];
 
 const repo = execSync('git rev-parse --show-toplevel', { encoding: 'utf8' }).trim();

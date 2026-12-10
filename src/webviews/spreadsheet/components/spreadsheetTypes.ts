@@ -122,6 +122,14 @@ export interface ValuesUndoEntry {
     after: Array<{ row: number; col: number; value: string }>;
 }
 
+/** Column widths only (px per column, 0 = automatic): a resize, Set width, Equalize or Reset. */
+export interface WidthsUndoEntry {
+    kind: 'widths';
+    seq: number;
+    before: number[];
+    after: number[];
+}
+
 export interface WorksheetStateSnapshot {
     rows: any[];
     totalRows: number;
@@ -140,7 +148,7 @@ export interface SheetEditUndoEntry {
     after: WorksheetStateSnapshot;
 }
 
-export type EditUndoEntry = StyleEditUndoEntry | ValuesUndoEntry | SheetEditUndoEntry;
+export type EditUndoEntry = StyleEditUndoEntry | ValuesUndoEntry | WidthsUndoEntry | SheetEditUndoEntry;
 
 export type FilterMode = 'contains' | 'equals' | 'startsWith' | 'nonEmpty';
 export type SortDirection = 'asc' | 'desc';

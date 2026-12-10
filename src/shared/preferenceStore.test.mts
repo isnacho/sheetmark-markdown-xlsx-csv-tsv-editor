@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMarkdownPreferences, filePreference, globalPreference, sanitizeDetailsOpenState } from './preferenceStore.ts';
+import { createMarkdownPreferences, createSpreadsheetPreferences, filePreference, globalPreference, sanitizeDetailsOpenState } from './preferenceStore.ts';
 
 function fakeMemento(initial: Record<string, unknown> = {}) {
     const data = new Map(Object.entries(initial));
@@ -75,4 +75,18 @@ test('Toggle open state is stored per file, follows a move, and is sanitized', a
     assert.deepEqual(sanitizeDetailsOpenState(null), {});
     assert.deepEqual(sanitizeDetailsOpenState([true]), {});
     assert.deepEqual(sanitizeDetailsOpenState({ ['x'.repeat(301)]: true }), {});
+});
+
+test('Spreadsheet preferences keep CSV/TSV column widths per file and move them with a rename', async () => {
+    const global = fakeMemento({ 'xlsxViewer.csvColumnWidths./data/a.csv': [120, 0, 80] });
+    const prefs = createSpreadsheetPreferences(global);
+    assert.deepEqual(prefs.csvColumnWidths.get(file('/Data/A.csv')), [120, 0, 80]);
+    assert.deepEqual(prefs.csvColumnWidths.get(file('/data/other.csv')), []);
+
+    await prefs.csvColumnWidths.set(file('/data/a.csv'), [90]);
+    assert.deepEqual(global.data.get('xlsxViewer.csvColumnWidths./data/a.csv'), [90]);
+
+    for (const pref of prefs.perFile) { await pref.migrate(file('/data/a.csv'), file('/archive/a.csv')); }
+    assert.deepEqual(prefs.csvColumnWidths.get(file('/archive/a.csv')), [90]);
+    assert.deepEqual(prefs.csvColumnWidths.get(file('/data/a.csv')), []);
 });
